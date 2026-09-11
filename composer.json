@@ -1,0 +1,41 @@
+{
+    "name": "local/laravel-manuals-chatbot",
+    "description": "Reusable scoped product manuals and chatbot support for Laravel",
+    "type": "library",
+    "license": "proprietary",
+    "require": {
+        "php": "^8.5",
+        "illuminate/support": "^13.0",
+        "illuminate/database": "^13.0",
+        "illuminate/console": "^13.0",
+        "laravel/ai": "^0.11",
+        "symfony/yaml": "^8.0"
+    },
+    "autoload": {
+        "psr-4": {
+            "ManualsChatbot\\": "src/"
+        }
+    },
+    "autoload-dev": {
+        "psr-4": {
+            "ManualsChatbot\\Tests\\": "tests/"
+        }
+    },
+    "require-dev": {
+        "phpunit/phpunit": "^12.5",
+        "laravel/pint": "^1.27",
+        "larastan/larastan": "^3.9"
+    },
+    "extra": {
+        "laravel": {
+            "providers": [
+                "ManualsChatbot\\ManualsChatbotServiceProvider"
+            ]
+        }
+    },
+    "config": {
+        "sort-packages": true
+    },
+    "minimum-stability": "stable",
+    "prefer-stable": true
+}

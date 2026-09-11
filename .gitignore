@@ -1,0 +1,5 @@
+/vendor/
+/docs/
+/.phpunit.cache/
+/auth.json
+.env
