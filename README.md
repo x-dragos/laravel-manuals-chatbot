@@ -87,6 +87,18 @@ Assistant generation independently requires `chat_enabled=true`, valid `chat_pro
 
 Adapters call the installed Laravel AI seam: `Embeddings::for(...)->dimensions(...)->timeout(...)->generate(provider:, model:)` and `ManualsAgent::prompt(provider:, model:, timeout:)`. Use `Embeddings::fake` and `ManualsAgent::fake`/prevent-stray helpers when testing the adapters; these are the actual production seams. No provider calls are needed for routine verification.
 
+## Optional paragraph streaming
+
+`Assistant::stream($scope, $question, $history, $cancelled)` yields `AnswerStreamEvent` objects. A `paragraph` event carries one validated `Answer` paragraph and its evidence; a `complete` event carries the final aggregate answer/status. The optional cancellation callback returns a boolean. Retain only normally completed turns as future conversation history.
+
+The existing injected `ChatProvider` may also implement `StreamingChatProvider`. The Laravel adapter supports both contracts; custom nonstream providers keep working and yield one validated completion. `Assistant::ask()` and the structured `ManualsAgent` contract remain available.
+
+Laravel AI 0.11 cannot stream structured agents. `StreamingManualsAgent` therefore produces newline-delimited paragraph records through the normal text stream. Each complete record is validated for encoding, size and exact evidence IDs before publication. Missing/abnormal termination, malformed records or invalid citations fail without an automatic repair request. Small answers may fit one record; this is paragraph streaming, not simulated token animation.
+
+The package does not own HTTP or authorization. The host must authorize scope and admit its request budget before starting provider work, recheck its current authority/context before releasing each paragraph, and stop further delivery when access changes. Already delivered authorized text cannot be recalled. Pre-stream HTTP errors and in-stream terminal errors belong to the host transport; browser abort alone is not authority.
+
+Use the actual `StreamingManualsAgent::fake()` seam for integration tests. Decoder tests cover split UTF-8/JSON records, bounds and citations. No live provider calls are needed for routine verification.
+
 ## Evidence and presentation
 
 `ManualDocument` returns frozen Markdown, IDs, title, slug, contentHash and section metadata. `Evidence` returns only real corpus/generation/document/chunk identity, document title, heading, sectionSlug and content. DTOs expose no source filesystem paths. Construct links in the host using generationId/documentId and the stable sectionSlug anchor; resolve through `readDocument` with fresh authorized scope. A missing retained revision returns null, never substituted current text. Section slugs use Laravel `Str::slug`, duplicate headings add `-2`, `-3` and so on.
