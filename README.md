@@ -4,7 +4,56 @@ Host-independent Romanian and English product manuals, immutable corpus generati
 
 ## Install and wire
 
-Install this directory as the Composer path package `local/laravel-manuals-chatbot`. Laravel discovers `ManualsChatbotServiceProvider`, its migration and `manuals:sync` command. Publish configuration with `php artisan vendor:publish --tag=manuals-chatbot-config`. Apply migrations through the host's approved migration process; the migration enables vector and unaccent extensions and requires suitable database privileges. All package tables use the configured `manuals-chatbot.connection` (default `pgsql`).
+Install this directory as the Composer path package `local/laravel-manuals-chatbot`. Laravel discovers `ManualsChatbotServiceProvider` and the `manuals:migrate` and `manuals:sync` commands. The package does not register its migrations with the application's normal migrator or copy them into the host's migration directory. Publishing configuration is optional:
+
+```sh
+php artisan vendor:publish --tag=manuals-chatbot-config
+```
+
+Define a PostgreSQL connection in the host's `config/database.php` and select its connection name using `MANUALS_DB_CONNECTION`. The default is the host's named `pgsql` connection. Database names, credentials, connection URLs and corpus configuration belong to the host; this package does not create databases or roles. The migration enables vector and unaccent extensions, which must be available on the PostgreSQL server with suitable database privileges.
+
+Fresh installation and each deployment require both migration commands, before publishing manuals:
+
+```sh
+php artisan migrate
+php artisan manuals:migrate
+```
+
+For approved unattended production deployment, use `--force` on both commands. `manuals:migrate` uses Laravel's production confirmation, runs only this package's migration directory on the configured PostgreSQL connection, and records applied filenames/batches in that database's standard migration repository (`database.migrations.table`, normally `migrations`). It is safe to repeat after success: only pending migrations run. Failures propagate as failed commands; deploy orchestration must stop before sync on failure. The host's default connection and migrator remain available after the command finishes or fails.
+
+`manuals:migrate --pretend` prints pending migration SQL without applying the package schema or recording migrations. Like native Laravel migrate, it may create an empty migration repository when none exists. `--step` gives each pending migration its own batch. There is no `--database` or `--path` override: configure the manuals connection explicitly. The command never loads host schema dumps, executes host migrations or seeds data. It does not modify native application migration commands.
+
+### Independent database lifecycle
+
+Use a physically separate database when manuals and paid embeddings must survive application resets. A separate connection name pointing at the same physical database does not provide isolation. With a dedicated database, ordinary application migrate/rollback/reset does not discover the package migration or reach the manuals ledger. Explicitly targeting the manuals database with destructive database tools can still destroy it. Back up its tables, sequences and migration repository together.
+
+Sharing the host's PostgreSQL connection is supported, and still requires the two migration commands. In that configuration the standard ledger is shared and an application database reset deletes the manuals too; run `manuals:migrate` again to rebuild their schema. Do not publish or manually copy package migrations into the host's migration directory. Host schema dumps or old copied migrations containing package tables require operator review when changing the database layout.
+
+### Upgrading an existing installation
+
+After upgrading from automatic migration registration, add `manuals:migrate` to deployment and test setup even if you keep the same connection. Existing correctly recorded package migrations on that connection remain applied. Preserve any published configuration deliberately: old `null` model/provider overrides take precedence over the new defaults below; update or remove those overrides as appropriate and rebuild the host's configuration cache through its usual deployment process.
+
+Moving existing manuals to another database is a one-time operator transfer, not a migration-command feature. Back up the source first and prevent concurrent manuals publication/migration writers during the copy and cutover. Provision the destination and required extensions, then copy the four `mc_*` tables with their constraints and owned sequences, preserving all rows, IDs, vectors, generation pointers and historical evidence. Initialize the destination's standard migration repository with only the verified package migration filenames and original batches corresponding to that restored schema; do not copy unrelated host migration history. Do not run schema-creating migrations before restoring those existing tables.
+
+Verify source/destination data, vectors, sequence state and old citation reads before changing `MANUALS_DB_CONNECTION`, then refresh cached configuration and long-lived workers through the host's controlled release process. Retain the untouched source as a fallback until cutover is verified. Finally, `manuals:migrate` should report no pending migrations for the restored package version. The package performs no automatic transfer, imports no schema dump and makes no embedding requests during migration; copying existing data does not require re-embedding.
+
+### Configuration defaults and environment overrides
+
+These defaults work without published package configuration. Both provider features remain disabled until explicitly enabled. Group these keys together in the host's environment file and configure provider credentials separately through Laravel AI.
+
+| Configuration key | Environment variable | Default |
+| --- | --- | --- |
+| `connection` | `MANUALS_DB_CONNECTION` | `pgsql` |
+| `embeddings_enabled` | `MANUALS_EMBEDDINGS_ENABLED` | `false` |
+| `embedding_provider` | `MANUALS_EMBEDDING_PROVIDER` | `openai` |
+| `embedding_model` | `MANUALS_EMBEDDING_MODEL` | `text-embedding-3-small` |
+| `embedding_dimensions` | `MANUALS_EMBEDDING_DIMENSIONS` | `1536` (integer) |
+| `embedding_config_version` | `MANUALS_EMBEDDING_CONFIG_VERSION` | `1` (string) |
+| `chat_enabled` | `MANUALS_CHAT_ENABLED` | `false` |
+| `chat_provider` | `MANUALS_CHAT_PROVIDER` | `openai` |
+| `chat_model` | `MANUALS_CHAT_MODEL` | `gpt-5.4-mini` |
+
+Use `true` or `false` for enable flags. Provider names/models and credentials alone never enable calls. To enable embeddings, set `MANUALS_EMBEDDINGS_ENABLED=true` and configure credentials for the selected provider; CLI publication additionally requires `--with-embeddings`. Chat is enabled independently with `MANUALS_CHAT_ENABLED=true`. Other package limits, timeouts and chunking defaults remain in `config/manuals-chatbot.php` and can be overridden in the host's published configuration. Environment changes take effect only after refreshing any cached host configuration.
 
 Configure source directories and authorized corpus IDs in the host. The package never selects a company or grants access. Recheck host user/company authority for browsing, querying, assistant requests and every source-link request. Never construct CorpusScope from client-submitted IDs.
 
@@ -32,9 +81,9 @@ UTF-8 `.md` sources require YAML frontmatter: string `title`, quoted ISO `last_v
 
 ## Retrieval and providers
 
-The default path uses corpus-language PostgreSQL full-text search (Romanian or English) after unaccent normalization, without API keys. Hybrid retrieval requires `embeddings_enabled=true`, explicit `embedding_provider`, `embedding_model`, `embedding_dimensions` and `embedding_config_version`. CLI provider work additionally requires `--with-embeddings`. Changing chunking/model/dimensions/config builds a fresh compatible generation; embeddings are never mixed. The unconstrained native vector column retains different old spaces safely while queries validate vectors and select only the matching generation configuration. Exact vector search is used; no ANN index is assumed.
+The default path uses corpus-language PostgreSQL full-text search (Romanian or English) after unaccent normalization, without API keys. Hybrid retrieval requires `embeddings_enabled=true` and valid `embedding_provider`, `embedding_model`, `embedding_dimensions` and `embedding_config_version`; the defaults above supply a pinned configuration. CLI provider work additionally requires `--with-embeddings`. Changing chunking/model/dimensions/config builds a fresh compatible generation; embeddings are never mixed. The unconstrained native vector column retains different old spaces safely while queries validate vectors and select only the matching generation configuration. Exact vector search is used; no ANN index is assumed.
 
-Assistant generation independently requires `chat_enabled=true`, explicit `chat_provider` and `chat_model`; timeout, question/history and retrieval bounds are configured. Keys alone enable neither provider feature. `Answer.status` is `no_corpus`, `no_evidence`, `provider_unavailable` or `answer`. No evidence means no chat request. Provider output is structured and citations must exactly match retrieved evidence IDs. The named `ManualsChatbot\Providers\ManualsAgent` has no tools or persisted conversation. History is untrusted transient data; the host must clear it on user/company/generation changes and ignore stale responses.
+Assistant generation independently requires `chat_enabled=true`, valid `chat_provider` and `chat_model`; timeout, question/history and retrieval bounds are configured. Keys alone enable neither provider feature. `Answer.status` is `no_corpus`, `no_evidence`, `provider_unavailable` or `answer`. No evidence means no chat request. Provider output is structured and citations must exactly match retrieved evidence IDs. The named `ManualsChatbot\Providers\ManualsAgent` has no tools or persisted conversation. History is untrusted transient data; the host must clear it on user/company/generation changes and ignore stale responses.
 
 Adapters call the installed Laravel AI seam: `Embeddings::for(...)->dimensions(...)->timeout(...)->generate(provider:, model:)` and `ManualsAgent::prompt(provider:, model:, timeout:)`. Use `Embeddings::fake` and `ManualsAgent::fake`/prevent-stray helpers when testing the adapters; these are the actual production seams. No provider calls are needed for routine verification.
 
@@ -46,4 +95,4 @@ Render manuals with raw HTML disabled/escaped, safe URL schemes and anchors from
 
 ## Verification
 
-Pure tests under `tests/` cover scopes, source validation, UTF-8/fenced chunking and vector validation. Run them through the host's isolated, coordinated PHPUnit suite; no fixture application is supplied. PostgreSQL integration belongs in the host suite and must cover scope before ranking and neighbors/source reads, Romanian full-text/vector retrieval, failed builds, latest-intent publication, historical citations, no-op reassertions, compatibility changes and the real Laravel AI fakes. Verify DB_DATABASE isolation and effective connections before every runner. Package PHP can be checked using installed Pint and host Larastan.
+Pure tests under `tests/` cover scopes, source validation, UTF-8/fenced chunking and vector validation. Run them through the host's isolated, coordinated PHPUnit suite; no fixture application is supplied. Host integration setup must run both its application fixture migrations and `manuals:migrate` against verified isolated test connections. PostgreSQL integration belongs in the host suite and must cover scope before ranking and neighbors/source reads, Romanian full-text/vector retrieval, failed builds, latest-intent publication, historical citations, no-op reassertions, compatibility changes and the real Laravel AI fakes. Verify DB_DATABASE isolation and effective connections before every runner. Package PHP can be checked using installed Pint and host Larastan.

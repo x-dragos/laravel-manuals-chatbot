@@ -3,6 +3,7 @@
 namespace ManualsChatbot;
 
 use Illuminate\Support\ServiceProvider;
+use ManualsChatbot\Console\MigrateManuals;
 use ManualsChatbot\Console\SyncManuals;
 use ManualsChatbot\Contracts\ChatProvider;
 use ManualsChatbot\Contracts\EmbeddingProvider;
@@ -20,10 +21,9 @@ final class ManualsChatbotServiceProvider extends ServiceProvider
 
     public function boot(): void
     {
-        $this->loadMigrationsFrom(__DIR__.'/../database/migrations');
         $this->publishes([__DIR__.'/../config/manuals-chatbot.php' => $this->app->configPath('manuals-chatbot.php')], 'manuals-chatbot-config');
         if ($this->app->runningInConsole()) {
-            $this->commands([SyncManuals::class]);
+            $this->commands([MigrateManuals::class, SyncManuals::class]);
         }
     }
 }
