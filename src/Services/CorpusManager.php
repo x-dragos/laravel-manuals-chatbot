@@ -4,6 +4,7 @@ namespace ManualsChatbot\Services;
 
 use Illuminate\Support\Carbon;
 use InvalidArgumentException;
+use JsonException;
 use LogicException;
 use ManualsChatbot\Contracts\EmbeddingProvider;
 use ManualsChatbot\Data\CorpusInfo;
@@ -123,9 +124,21 @@ final class CorpusManager
                 if (! $this->settings->enabled('embeddings_enabled') || $this->settings->hash($this->settings->generation()) !== $prepared->configHash) {
                     throw new LogicException('Embedding configuration changed; prepare a new generation.');
                 }
-                foreach (array_chunk($texts, 32) as $batch) {
-                    $generated = $this->embeddings->embed($batch, $prepared->configuration['embedding_provider'], $prepared->configuration['embedding_model'], $prepared->configuration['embedding_dimensions'], $this->settings->integer('provider_timeout', 1, 120));
-                    array_push($vectors, ...$this->vectors->validate($generated, count($batch), $prepared->configuration['embedding_dimensions']));
+                $reusable = $this->reusableVectors($prepared);
+                $missing = [];
+                foreach ($texts as $sequence => $text) {
+                    if (isset($reusable[$text])) {
+                        $vectors[$sequence] = $reusable[$text];
+                    } else {
+                        $missing[$sequence] = $text;
+                    }
+                }
+                foreach (array_chunk($missing, 32, true) as $batch) {
+                    $generated = $this->embeddings->embed(array_values($batch), $prepared->configuration['embedding_provider'], $prepared->configuration['embedding_model'], $prepared->configuration['embedding_dimensions'], $this->settings->integer('provider_timeout', 1, 120));
+                    $validated = $this->vectors->validate($generated, count($batch), $prepared->configuration['embedding_dimensions']);
+                    foreach (array_keys($batch) as $index => $sequence) {
+                        $vectors[$sequence] = $validated[$index];
+                    }
                 }
             }
 
@@ -196,6 +209,50 @@ final class CorpusManager
 
             return $this->result($generationId);
         });
+    }
+
+    /** @return array<string, list<float>> */
+    private function reusableVectors(PreparedGeneration $prepared): array
+    {
+        $db = $this->database->connection();
+        $ancestor = $db->table('mc_generations as reservation')
+            ->join('mc_generations as ancestor', 'ancestor.id', '=', 'reservation.expected_previous_generation_id')
+            ->where('reservation.id', $prepared->generationId)
+            ->where('reservation.corpus_id', $prepared->corpusId)
+            ->whereColumn('ancestor.corpus_id', 'reservation.corpus_id')
+            ->where('ancestor.config_hash', $prepared->configHash)
+            ->where('ancestor.status', 'published')
+            ->whereNotNull('ancestor.built_at')
+            ->whereNotNull('ancestor.published_at')
+            ->value('ancestor.id');
+        if ($ancestor === null) {
+            return [];
+        }
+
+        $chunks = $db->table('mc_chunks as chunks')
+            ->join('mc_documents as documents', 'documents.id', '=', 'chunks.document_id')
+            ->where('chunks.corpus_id', $prepared->corpusId)
+            ->where('chunks.generation_id', $ancestor)
+            ->whereColumn('documents.corpus_id', 'chunks.corpus_id')
+            ->whereColumn('documents.generation_id', 'chunks.generation_id')
+            ->where('chunks.config_hash', $prepared->configHash)
+            ->where('chunks.embedding_dimensions', $prepared->configuration['embedding_dimensions'])
+            ->whereNotNull('chunks.embedding')
+            ->select(['documents.title', 'chunks.heading', 'chunks.content', 'chunks.embedding'])
+            ->get();
+        $reusable = [];
+        foreach ($chunks as $chunk) {
+            try {
+                $vector = json_decode($chunk->embedding, true, 512, JSON_THROW_ON_ERROR);
+                $validated = $this->vectors->validate([$vector], 1, $prepared->configuration['embedding_dimensions']);
+            } catch (JsonException|InvalidArgumentException) {
+                // Corrupt or incompatible stored vectors are misses, never provider authority.
+                continue;
+            }
+            $reusable[$chunk->title."\n".$chunk->heading."\n".$chunk->content] = $validated[0];
+        }
+
+        return $reusable;
     }
 
     private function result(int $generationId, ?string $status = null): SyncResult
