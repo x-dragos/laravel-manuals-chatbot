@@ -1,0 +1,144 @@
+name: CI
+
+on:
+    push:
+        branches: [main]
+    workflow_dispatch:
+
+permissions:
+    contents: read
+
+concurrency:
+    group: ${{ github.workflow }}-${{ github.ref }}
+    cancel-in-progress: false
+
+jobs:
+    package:
+        if: github.event_name == 'workflow_dispatch' || !github.event.deleted
+        runs-on: ubuntu-24.04
+        timeout-minutes: 15
+        steps:
+            - name: Require the main branch
+              id: guard
+              run: |
+                  test "$GITHUB_REF" = refs/heads/main
+                  echo "started=$(date +%s)" >> "$GITHUB_OUTPUT"
+
+            - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+              id: checkout
+              with:
+                  persist-credentials: false
+
+            - name: Verify the checkout and isolated unit suite
+              id: isolation
+              run: |
+                  test "$(git rev-parse --show-object-format)" = sha256
+                  test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+                  test ! -e .env
+                  test ! -e vendor
+                  test -f composer.lock
+                  python3 - <<'PY'
+                  import xml.etree.ElementTree as ET
+                  root = ET.parse("phpunit.xml").getroot()
+                  expected = {
+                      "APP_ENV": "testing", "DB_CONNECTION": "pgsql",
+                      "DB_DATABASE": "manuals_chatbot_unit_tests",
+                      "DB_USERNAME": "manuals_chatbot_unit_tests",
+                      "DB_PASSWORD": "", "DB_URL": "",
+                  }
+                  env = root.findall("php/env")
+                  if (root.tag != "phpunit" or root.get("bootstrap") != "vendor/autoload.php"
+                          or [child.tag for child in root] != ["testsuites", "php"]
+                          or [child.tag for child in root.find("testsuites").iter()] != ["testsuites", "testsuite", "directory"]
+                          or len(root.find("php")) != len(env) or len(env) != len(expected)
+                          or any(e.get("force") != "true" for e in env)
+                          or {e.get("name"): e.get("value") for e in env} != expected
+                          or [d.text for d in root.findall("testsuites/testsuite/directory")] != ["tests"]):
+                      raise SystemExit("Expected the standalone package unit configuration")
+                  PY
+
+            - uses: shivammathur/setup-php@eb7c497e18156a6bbabfef1d3a82760b9eda3962 # 2.40.0
+              id: php
+              with:
+                  php-version: '8.5'
+                  extensions: mbstring, dom, simplexml, xml, xmlwriter
+                  tools: composer:2.11.3
+                  coverage: none
+
+            - name: Install locked development dependencies
+              id: install
+              run: |
+                  php -r 'exit(PHP_SAPI === "cli" && PHP_MAJOR_VERSION === 8 && PHP_MINOR_VERSION === 5 && extension_loaded("mbstring") ? 0 : 1);'
+                  composer validate --strict --check-lock
+                  composer install --prefer-dist --no-interaction --no-progress --no-plugins --no-scripts
+                  composer check-platform-reqs
+                  git diff --exit-code HEAD -- composer.json composer.lock
+                  python3 - <<'PY'
+                  import json, os, subprocess
+                  with open("vendor/composer/installed.json") as manifest:
+                      packages = json.load(manifest)["packages"]
+                  if any(p["installation-source"] != "dist" for p in packages):
+                      raise SystemExit("Expected a distribution install")
+                  versions = {p["name"]: p["version"] for p in packages}
+                  composer = subprocess.check_output(["composer", "--version", "--no-ansi"], text=True).splitlines()[0]
+                  if not composer.startswith("Composer version 2.11.3 "):
+                      raise SystemExit("Expected Composer 2.11.3")
+                  with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+                      print(subprocess.check_output(["php", "--version"], text=True).splitlines()[0], composer, file=summary)
+                      for tool in ("laravel/pint", "phpstan/phpstan", "phpunit/phpunit"):
+                          print(f"{tool} {versions[tool]}", file=summary)
+                  PY
+
+            - name: Check formatting
+              id: format
+              run: vendor/bin/pint --test src config database tests
+
+            - name: Analyse the standalone package
+              id: analyse
+              run: vendor/bin/phpstan analyse --level=7 --no-progress --memory-limit=1G src
+
+            - name: Run and account for all package tests
+              id: tests
+              run: |
+                  vendor/bin/phpunit --configuration phpunit.xml --do-not-cache-result \
+                    --list-tests-xml "$RUNNER_TEMP/discovered.xml" tests
+                  vendor/bin/phpunit --configuration phpunit.xml --do-not-cache-result \
+                    --fail-on-empty-test-suite --fail-on-all-issues --log-junit "$RUNNER_TEMP/results.xml"
+                  python3 - <<'PY'
+                  import os, re
+                  from pathlib import Path
+                  import xml.etree.ElementTree as ET
+                  temp = Path(os.environ["RUNNER_TEMP"])
+                  discovered = ET.parse(temp / "discovered.xml")
+                  classes = discovered.findall(".//{*}testClass")
+                  files = {Path(c.attrib["file"]) for c in classes}
+                  expected = [t.attrib["id"] for c in classes for t in c.findall("{*}testMethod")]
+                  if files != set(Path("tests").resolve().rglob("*Test.php")) or len(files) < 5 or len(expected) < 45:
+                      raise SystemExit("Incomplete package test discovery")
+                  results = ET.parse(temp / "results.xml")
+                  actual = []
+                  for case in results.iter("testcase"):
+                      # PHPUnit uses #key in discovery and 'with data set "key"' in JUnit.
+                      name = re.sub(r' with data set (?:"(.*)"|#(\d+))$', r'#\1\2', case.attrib["name"])
+                      actual.append(case.attrib["class"] + "::" + name)
+                  if sorted(actual) != sorted(expected) or results.find(".//skipped") is not None:
+                      raise SystemExit("Executed tests differ from the discovered package cases")
+                  with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as summary:
+                      print(f"\n{len(actual)} tests passed across {len(files)} files.", file=summary)
+                  PY
+
+            - name: Summarize the package run
+              if: always() && steps.guard.outcome == 'success'
+              env:
+                  START: ${{ steps.guard.outputs.started }}
+                  STATUS: ${{ job.status }}
+                  FAILED: >-
+                      ${{ steps.checkout.outcome == 'failure' && 'checkout' ||
+                          steps.isolation.outcome == 'failure' && 'isolation' ||
+                          steps.php.outcome == 'failure' && 'PHP setup' ||
+                          steps.install.outcome == 'failure' && 'dependencies' ||
+                          steps.format.outcome == 'failure' && 'Pint' ||
+                          steps.analyse.outcome == 'failure' && 'PHPStan' ||
+                          steps.tests.outcome == 'failure' && 'PHPUnit' || '' }}
+              run: |
+                  printf '\nRevision %s · %s %s · %ss\n' "$GITHUB_SHA" "$STATUS" "$FAILED" "$(( $(date +%s) - START ))" >> "$GITHUB_STEP_SUMMARY"

@@ -26,7 +26,9 @@ final class SyncManuals extends Command
             return self::FAILURE;
         }
         try {
+            /** @var string $slug */
             $slug = $this->argument('corpus');
+            /** @var string $directory */
             $directory = $this->argument('directory');
             $language = $this->option('language');
             if (! is_string($language)) {

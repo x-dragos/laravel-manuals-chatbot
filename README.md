@@ -4,7 +4,20 @@ Host-independent Romanian and English product manuals, immutable corpus generati
 
 ## Install and wire
 
-Install this directory as the Composer path package `local/laravel-manuals-chatbot`. Laravel discovers `ManualsChatbotServiceProvider` and the `manuals:migrate` and `manuals:sync` commands. The package does not register its migrations with the application's normal migrator or copy them into the host's migration directory. Publishing configuration is optional:
+The public GitHub repository uses the Composer name `local/laravel-manuals-chatbot`. The package license remains proprietary. For the first tagged release (`v1.0.0`), add the following repository entry to the host's `composer.json` and use the constraint `"local/laravel-manuals-chatbot": "^1.0"` in `require`.
+
+```json
+{
+    "type": "github",
+    "url": "https://github.com/x-dragos/laravel-manuals-chatbot",
+    "only": ["local/laravel-manuals-chatbot"],
+    "allow-git-fallback": false
+}
+```
+
+Use Composer 2.11.3 with the GitHub API enabled. No private repository access is required. Replace any previous path entry for this package. Once the tag is available, run `composer update local/laravel-manuals-chatbot --no-install --no-scripts --no-plugins` in the host. Verify both locked references against the full SHA-256 release commit and keep the host lockfile. Install with `composer install --prefer-dist`.
+
+Laravel discovers `ManualsChatbotServiceProvider` and the `manuals:migrate` and `manuals:sync` commands. The package does not register its migrations with the application's normal migrator or copy them into the host's migration directory. Publishing configuration is optional:
 
 ```sh
 php artisan vendor:publish --tag=manuals-chatbot-config
@@ -107,4 +120,17 @@ Render manuals with raw HTML disabled/escaped, safe URL schemes and anchors from
 
 ## Verification
 
-Pure tests under `tests/` cover scopes, source validation, UTF-8/fenced chunking and vector validation. Run them through the host's isolated, coordinated PHPUnit suite; no fixture application is supplied. Host integration setup must run both its application fixture migrations and `manuals:migrate` against verified isolated test connections. PostgreSQL integration belongs in the host suite and must cover scope before ranking and neighbors/source reads, Romanian full-text/vector retrieval, failed builds, latest-intent publication, historical citations, no-op reassertions, compatibility changes and the real Laravel AI fakes. Verify DB_DATABASE isolation and effective connections before every runner. Package PHP can be checked using installed Pint and host Larastan.
+The standalone suite uses PHP 8.5 CLI with mbstring, DOM and XML. It covers scopes, source validation, UTF-8 and fenced chunking, vector validation and streamed answers. Start from a clean package checkout with its tracked lockfile. No application, database, provider key or sibling checkout is needed. Before running the tests, confirm `phpunit.xml` loads only `vendor/autoload.php`, forces `APP_ENV=testing`, sets the database and username to `manuals_chatbot_unit_tests` and clears `DB_URL` and `DB_PASSWORD`.
+
+```sh
+composer validate --strict --check-lock
+composer install --prefer-dist --no-interaction --no-progress --no-plugins --no-scripts
+composer check-platform-reqs
+vendor/bin/pint --test src config database tests
+vendor/bin/phpstan analyse --level=7 --no-progress --memory-limit=1G src
+vendor/bin/phpunit --configuration phpunit.xml --do-not-cache-result --fail-on-empty-test-suite --fail-on-all-issues
+```
+
+CI runs on pushes to `main` and manual requests on `main`. It checks that Composer files stay unchanged and compares the PHPUnit report with direct discovery under `tests/`, including data sets. The initial suite has 45 cases in five files.
+
+Keep database, Larastan and provider integration tests in the host. Verify its effective application and manuals test connections before each run. Host integration setup must run both its application fixture migrations and `manuals:migrate` against verified isolated test connections. PostgreSQL integration belongs in the host suite and must cover scope before ranking and neighbors/source reads, Romanian full-text/vector retrieval, failed builds, latest-intent publication, historical citations, no-op reassertions, compatibility changes and the real Laravel AI fakes.

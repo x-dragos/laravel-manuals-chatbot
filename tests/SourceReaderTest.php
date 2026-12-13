@@ -22,9 +22,8 @@ final class SourceReaderTest extends TestCase
         parent::setUp();
         $this->directory = sys_get_temp_dir().'/manuals-unit-'.bin2hex(random_bytes(8));
         mkdir($this->directory);
-        $configuration = require __DIR__.'/../config/manuals-chatbot.php';
         $repository = $this->createStub(Repository::class);
-        $repository->method('get')->willReturnCallback(static fn (string $key, mixed $default = null): mixed => $configuration[substr($key, strlen('manuals-chatbot.'))] ?? $default);
+        $repository->method('get')->willReturnCallback(static fn (string $key, mixed $default = null): mixed => $key === 'manuals-chatbot.max_source_bytes' ? 1048576 : $default);
         $this->reader = new SourceReader(new Settings($repository));
     }
 
